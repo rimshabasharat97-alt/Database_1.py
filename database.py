@@ -11,6 +11,7 @@ IMPORTANT:
 """
 
 from datetime import date
+import os
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -269,12 +270,15 @@ page = st.sidebar.radio(
         "Portfolio Rebalancing",
         "Custom Firms & Sectors",
         "Additional Investments",
+        "Global Markets & Stock Screener",
+        "Company Analysis",
+        "SmartVest AI Assistant",
         "About & Disclaimer",
     ],
 )
 
 st.sidebar.divider()
-st.sidebar.caption("All market figures are illustrative assumptions. No live data is used.")
+st.sidebar.caption("Global market data is optional and depends on the selected data provider. Verify timestamps and coverage.")
 
 
 # ----------------------------- Session state -----------------------------
@@ -332,9 +336,12 @@ if page == "Home":
             "- Test alternative investment assumptions\n"
             "- Calculate illustrative rebalancing adjustments\n"
             "- Choose your own firms or sectors\n"
-            "- Add extra money during an investment plan"
+            "- Add extra money during an investment plan\n"
+            "- Explore international markets and currencies\n"
+            "- Compare global listed companies\n"
+            "- Ask the SmartVest AI Assistant for financial explanations"
         )
-    st.info("Start with **Investor Profile & Risk** in the left navigation.")
+    st.info("Start with *Investor Profile & Risk* in the left navigation.")
 
 
 elif page == "Investor Profile & Risk":
@@ -420,8 +427,8 @@ elif page == "Portfolio Recommendation":
     st.session_state.allocation = allocation
 
     st.write(
-        f"Suggested model: **{profile}** | Investment amount: "
-        f"**PKR {inv['amount']:,.2f}**"
+        f"Suggested model: *{profile}* | Investment amount: "
+        f"*PKR {inv['amount']:,.2f}*"
     )
     if inv["islamic_mode"]:
         st.info(
@@ -569,7 +576,7 @@ elif page == "Portfolio Rebalancing":
         "and estimates the amount to add to or reduce from each category."
     )
     target = st.session_state.allocation
-    st.write(f"Current target profile: **{st.session_state.risk_profile}**")
+    st.write(f"Current target profile: *{st.session_state.risk_profile}*")
     portfolio_value = st.number_input(
         "Current total portfolio value (PKR)",
         min_value=0.0,
@@ -804,6 +811,185 @@ elif page == "Additional Investments":
             "inflation, withdrawals, and market-price movements are not included."
         )
 
+elif page == "Global Markets & Stock Screener":
+    st.title("Global Markets & Stock Screener")
+    st.write("Explore listed companies across international markets using historical market data when the data provider has coverage.")
+    st.info("Market coverage and ticker formats vary. Prices may be delayed, adjusted, incomplete or unavailable. This screener ranks historical results only; it does not predict future winners.")
+    try:
+        import yfinance as yf
+        yf_available = True
+    except ImportError:
+        yf_available = False
+    if not yf_available:
+        st.error("The market-data package is not installed. Run: pip install yfinance")
+    else:
+        market = st.selectbox("Market / exchange", ["US — NYSE / NASDAQ", "Pakistan — PSX", "United Kingdom — LSE", "India — NSE", "Japan — Tokyo", "Other / enter tickers"])
+        presets = {
+            "US — NYSE / NASDAQ": "AAPL, MSFT, NVDA, AMZN, GOOGL",
+            "Pakistan — PSX": "MEBL.KA, OGDC.KA, LUCK.KA, HBL.KA, ENGRO.KA",
+            "United Kingdom — LSE": "SHEL.L, AZN.L, HSBA.L, BP.L",
+            "India — NSE": "RELIANCE.NS, TCS.NS, INFY.NS, HDFCBANK.NS",
+            "Japan — Tokyo": "7203.T, 6758.T, 9984.T",
+            "Other / enter tickers": "",
+        }
+        tickers_text = st.text_input("Ticker symbols (comma-separated)", value=presets[market], help="Examples: AAPL, MSFT, RELIANCE.NS, SHEL.L, MEBL.KA. Confirm each symbol with your data provider.")
+        period = st.selectbox("Historical comparison period", ["6mo", "1y", "2y", "5y", "10y"], index=2)
+        if st.button("Analyze market performance", type="primary"):
+            symbols = list(dict.fromkeys(x.strip().upper() for x in tickers_text.split(",") if x.strip()))[:25]
+            if not symbols:
+                st.warning("Enter at least one ticker symbol.")
+            else:
+                rows, price_frames = [], {}
+                progress = st.progress(0)
+                for i, symbol in enumerate(symbols):
+                    try:
+                        hist = yf.Ticker(symbol).history(period=period, auto_adjust=True)
+                        if hist.empty or "Close" not in hist:
+                            rows.append({"Ticker": symbol, "Status": "No price history returned"})
+                        else:
+                            prices = hist["Close"].dropna()
+                            daily = prices.pct_change().dropna()
+                            total_return = (prices.iloc[-1] / prices.iloc[0] - 1) * 100
+                            ann_vol = daily.std() * np.sqrt(252) * 100 if len(daily) > 1 else np.nan
+                            years_elapsed = max((prices.index[-1] - prices.index[0]).days / 365.25, 1/365.25)
+                            cagr = ((prices.iloc[-1] / prices.iloc[0]) ** (1 / years_elapsed) - 1) * 100 if prices.iloc[0] > 0 else np.nan
+                            drawdown = (prices / prices.cummax() - 1).min() * 100
+                            rows.append({"Ticker": symbol, "Period return (%)": total_return, "Annualized return / CAGR (%)": cagr, "Annualized volatility (%)": ann_vol, "Maximum drawdown (%)": drawdown, "Latest close": float(prices.iloc[-1]), "Currency": getattr(hist.index, 'tz', None) and "Exchange local" or "Provider reported", "Status": "OK"})
+                            price_frames[symbol] = prices.rename(symbol)
+                    except Exception as exc:
+                        rows.append({"Ticker": symbol, "Status": f"Data error: {str(exc)[:100]}"})
+                    progress.progress((i + 1) / len(symbols))
+                results = pd.DataFrame(rows)
+                st.session_state["global_market_results"] = results
+                st.session_state["global_market_prices"] = price_frames
+        if "global_market_results" in st.session_state:
+            results = st.session_state["global_market_results"]
+            st.subheader("Historical comparison")
+            st.dataframe(results.round(2), use_container_width=True, hide_index=True)
+            valid = results[results.get("Status", pd.Series(dtype=str)) == "OK"] if "Status" in results else pd.DataFrame()
+            if not valid.empty and "Period return (%)" in valid:
+                st.markdown("### Highest historical returns in the selected period")
+                st.caption("This is a backward-looking ranking, not a buy recommendation or forecast.")
+                ranked = valid.sort_values("Period return (%)", ascending=False)
+                st.dataframe(ranked[[c for c in ["Ticker", "Period return (%)", "Annualized return / CAGR (%)", "Annualized volatility (%)", "Maximum drawdown (%)"] if c in ranked]].round(2), use_container_width=True, hide_index=True)
+                chart = px.bar(ranked, x="Ticker", y="Period return (%)", title="Historical total return comparison")
+                st.plotly_chart(chart, use_container_width=True)
+                frames = st.session_state.get("global_market_prices", {})
+                if frames:
+                    price_df = pd.concat(frames.values(), axis=1).dropna(how="all")
+                    normalized = price_df.divide(price_df.iloc[0]).multiply(100)
+                    st.plotly_chart(px.line(normalized, title="Indexed price performance (first observation = 100)"), use_container_width=True)
+
+
+elif page == "Company Analysis":
+    st.title("Global Company Analysis")
+    st.write("Review a company's available market history and selected public fundamentals.")
+    try:
+        import yfinance as yf
+    except ImportError:
+        yf = None
+    if yf is None:
+        st.error("Install the market-data package with: pip install yfinance")
+    else:
+        symbol = st.text_input("Company ticker", value="AAPL", help="Examples: AAPL, MSFT, MEBL.KA, RELIANCE.NS, SHEL.L")
+        if st.button("Analyze company", type="primary"):
+            try:
+                ticker = yf.Ticker(symbol.strip().upper())
+                hist = ticker.history(period="5y", auto_adjust=True)
+                info = ticker.get_info()
+                if hist.empty:
+                    st.error("No historical price data was returned. Check the ticker format and provider coverage.")
+                else:
+                    close = hist["Close"].dropna()
+                    daily = close.pct_change().dropna()
+                    total_return = (close.iloc[-1] / close.iloc[0] - 1) * 100
+                    annual_vol = daily.std() * np.sqrt(252) * 100 if len(daily) > 1 else np.nan
+                    years_elapsed = max((close.index[-1] - close.index[0]).days / 365.25, 1/365.25)
+                    cagr = ((close.iloc[-1] / close.iloc[0]) ** (1 / years_elapsed) - 1) * 100
+                    drawdown = (close / close.cummax() - 1).min() * 100
+                    st.subheader(info.get("longName") or symbol.upper())
+                    st.caption(f"{info.get('exchange', 'Exchange not supplied')} · {info.get('currency', 'Currency not supplied')} · Data provider: Yahoo Finance via yfinance")
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("5-year period return", f"{total_return:.1f}%")
+                    m2.metric("Annualized return (CAGR)", f"{cagr:.1f}%")
+                    m3.metric("Annualized volatility", f"{annual_vol:.1f}%")
+                    m4.metric("Maximum drawdown", f"{drawdown:.1f}%")
+                    st.plotly_chart(px.line(close.rename("Adjusted close"), title="Historical adjusted closing price"), use_container_width=True)
+                    fields = {
+                        "Sector": info.get("sector"), "Industry": info.get("industry"),
+                        "Market capitalization": info.get("marketCap"), "Trailing P/E": info.get("trailingPE"),
+                        "Forward P/E": info.get("forwardPE"), "Price-to-book": info.get("priceToBook"),
+                        "Return on equity": info.get("returnOnEquity"), "Profit margin": info.get("profitMargins"),
+                        "Dividend yield": info.get("dividendYield"), "Beta": info.get("beta"),
+                        "52-week high": info.get("fiftyTwoWeekHigh"), "52-week low": info.get("fiftyTwoWeekLow"),
+                    }
+                    st.markdown("### Available company fundamentals")
+                    fundamentals = pd.DataFrame([{"Metric": k, "Provider value": v} for k, v in fields.items() if v is not None])
+                    if fundamentals.empty:
+                        st.info("The provider did not return fundamental data for this ticker.")
+                    else:
+                        st.dataframe(fundamentals, use_container_width=True, hide_index=True)
+                    st.caption("Fundamental fields are provider-supplied and may be missing, stale or differently defined. Review official company filings before relying on them.")
+            except Exception as exc:
+                st.error(f"Unable to analyze this ticker: {exc}")
+
+
+elif page == "SmartVest AI Assistant":
+    st.title("SmartVest AI Assistant")
+    st.write("Ask questions about investing, financial concepts, portfolio risk, diversification and company analysis.")
+    st.info("The built-in assistant works without an API key. Connect an OpenAI API key to enable advanced AI responses. Never enter passwords, account numbers or other sensitive information.")
+    ai_mode = st.radio("Assistant mode", ["Built-in financial guide", "Advanced AI (OpenAI API)"], horizontal=True)
+    prompt = st.text_area("Ask SmartVest", placeholder="Example: Explain the risks of investing in technology stocks, or compare P/E and EPS.", height=110)
+    if st.button("Ask SmartVest", type="primary"):
+        if not prompt.strip():
+            st.warning("Please enter a question.")
+        elif ai_mode == "Built-in financial guide":
+            q = prompt.lower()
+            if any(k in q for k in ["diversif", "spread risk"]):
+                answer = "Diversification means spreading investments across companies, sectors, regions and asset classes. It can reduce concentration risk, but it cannot eliminate market losses. Check whether holdings are genuinely different rather than highly correlated."
+            elif "volatil" in q:
+                answer = "Volatility measures how widely returns fluctuate, commonly using the standard deviation of returns. Higher volatility means a less stable return path; it does not by itself tell you whether the investment will rise or fall."
+            elif "pe ratio" in q or "p/e" in q:
+                answer = "The price-to-earnings (P/E) ratio is share price divided by earnings per share. It shows how much investors pay for each unit of current earnings. Compare it with peers and growth, debt, cyclicality and accounting quality; a low P/E is not automatically cheap."
+            elif "eps" in q or "earnings per share" in q:
+                answer = "Earnings per share (EPS) is profit attributable to ordinary shareholders divided by the weighted average ordinary shares. Review diluted EPS, one-off items and the trend over several reporting periods."
+            elif "dividend" in q:
+                answer = "A dividend is a distribution to shareholders. Dividend yield is usually annual dividend per share divided by the current share price. Check payout sustainability, cash flow, debt and whether dividends are regular or special."
+            elif "risk" in q or "portfolio" in q:
+                answer = f"Your current SmartVest model profile is {st.session_state.risk_profile}, with an illustrative questionnaire score of {st.session_state.risk_score}/100. Review concentration, volatility, investment horizon, liquidity needs and ability to tolerate losses. This score is educational, not a validated suitability assessment."
+            elif "return" in q or "best stock" in q or "highest" in q:
+                answer = "Past returns can be compared over consistent periods, but they do not predict future returns. Consider total return, valuation, profitability, cash flow, debt, volatility, drawdowns, liquidity and company disclosures. Avoid choosing a stock based on return ranking alone."
+            else:
+                answer = "I can explain diversification, volatility, risk, P/E, EPS, dividends, portfolio allocation and historical returns. For company-specific questions, use Global Markets & Stock Screener or Company Analysis and provide a verified ticker. This built-in mode uses educational response rules rather than a generative AI model."
+            st.markdown("### SmartVest response")
+            st.write(answer)
+        else:
+            api_key = None
+            try:
+                api_key = st.secrets.get("OPENAI_API_KEY")
+            except Exception:
+                pass
+            api_key = api_key or os.getenv("OPENAI_API_KEY")
+            if not api_key:
+                st.error("No OpenAI API key found. Add OPENAI_API_KEY to your Streamlit secrets or environment variables. Do not paste your key into the chat or source code.")
+            else:
+                try:
+                    from openai import OpenAI
+                    client = OpenAI(api_key=api_key)
+                    response = client.chat.completions.create(
+                        model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
+                        messages=[
+                            {"role": "system", "content": "You are SmartVest's educational financial assistant. Explain finance clearly, distinguish historical facts from forecasts, ask for verified data when needed, do not guarantee returns, do not provide personalized buy/sell instructions, and remind users to consult licensed professionals for regulated advice. Never claim live market access unless data is supplied in the conversation."},
+                            {"role": "user", "content": prompt.strip()},
+                        ],
+                        temperature=0.3,
+                    )
+                    st.markdown("### SmartVest AI response")
+                    st.write(response.choices[0].message.content)
+                except Exception as exc:
+                    st.error(f"AI request failed: {exc}")
+
+
 elif page == "About & Disclaimer":
     st.title("About SmartVest")
     st.write(
@@ -813,7 +999,7 @@ elif page == "About & Disclaimer":
     )
     st.markdown("### Current prototype limitations")
     st.markdown(
-        "- No live market prices or external financial data feeds.\n"
+        "- Global market data is fetched only when the optional provider is available; coverage, delays and licensing vary.\n"
         "- No user authentication or database storage.\n"
         "- No broker connection, account aggregation or trade execution.\n"
         "- No validated investment suitability model.\n"
@@ -821,12 +1007,14 @@ elif page == "About & Disclaimer":
     )
     st.markdown("### Suggested future improvements")
     st.markdown(
-        "- Add secure login and database storage.\n"
+        "- Add secure login, database storage and multi-language localization.\n"
+        "- Add licensed institutional data feeds and expand exchange coverage.\n"
         "- Import verified historical price data from a permitted source.\n"
         "- Estimate covariance and portfolio risk using historical returns.\n"
         "- Add fees, taxes, inflation and regular contributions.\n"
         "- Add audited Shariah-screening data for Islamic investment mode.\n"
-        "- Conduct security, privacy and regulatory reviews before public use."
+        "- Conduct security, privacy and regulatory reviews in every launch country before public use.\n"
+        "- Add verified foreign-exchange rates, tax rules and local disclosures for each supported market."
     )
     st.error(
         "DISCLAIMER: SmartVest is an educational project, not an investment adviser. "
